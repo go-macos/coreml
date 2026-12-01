@@ -10,13 +10,20 @@ import (
 // planTimeout bounds the wait for MLComputePlan's completion handler.
 const planTimeout = 2 * time.Minute
 
+// Seams, replaced by a test: a real macOS has the frameworks, and one before
+// 14.4 has no MLComputePlan.
+var (
+	loadFrameworks = load
+	planClass      = func() objc.ID { return objc.ClassID("MLComputePlan") }
+)
+
 // Placements asks Core ML, through MLComputePlan (macOS 14.4 or later), where
 // each operation of a compiled model would run if opened with units.
 //
 // It is a plan, not a trace: it is what Core ML anticipates, which is the
 // strongest statement the public API makes about placement.
 func Placements(path string, units Units) ([]Placement, error) {
-	if err := load(); err != nil {
+	if err := loadFrameworks(); err != nil {
 		return nil, err
 	}
 	var out []Placement
@@ -28,7 +35,7 @@ func Placements(path string, units Units) ([]Placement, error) {
 }
 
 func placements(path string, units Units) ([]Placement, error) {
-	cls := objc.ClassID("MLComputePlan")
+	cls := planClass()
 	if cls == 0 {
 		return nil, fmt.Errorf("coreml: MLComputePlan needs macOS 14.4 or later")
 	}
@@ -98,9 +105,7 @@ func className(dev objc.ID) string {
 
 func placement(name, op string, usage objc.ID) Placement {
 	p := Placement{Name: name, Op: op, Preferred: "unknown"}
-	if usage == 0 {
-		return p
-	}
+	// A nil usage answers nil to everything: no preferred device, none supported.
 	if d := usage.Send(objc.Sel("preferredComputeDevice")); d != 0 {
 		p.Preferred = deviceName(className(d))
 	}
