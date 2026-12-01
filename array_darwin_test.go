@@ -84,7 +84,7 @@ func TestArrayAndPlacementsRefuseWhatTheyCannotRead(t *testing.T) {
 	}
 	// A malformed array is refused before Core ML allocates anything for it.
 	encodeInto = func([]byte, DType, []int, []int, []float32) error { return boom }
-	if r, err := pm.m.Predict(map[string]Value{"a": Float16Array([]int{1, probeM, 4}, ones[:3]), "b": good["b"]}); err == nil || errors.Is(err, boom) {
+	if r, err := pm.m.Predict(map[string]Value{"a": Float16Array([]int{1, probeM, 4}, ones[:3]), "b": Float16Array([]int{1, 4, probeN}, onesB[:3])}); err == nil || errors.Is(err, boom) {
 		if r != nil {
 			r.Close()
 		}
