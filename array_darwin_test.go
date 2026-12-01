@@ -125,7 +125,8 @@ func TestArrayAndPlacementsRefuseWhatTheyCannotRead(t *testing.T) {
 	}
 	planClass = func() objc.ID { return objc.ClassID("MLComputePlan") }
 
-	if _, err := Placements("/nonexistent/none.mlmodelc", CPUAndNeuralEngine); err == nil || len(err.Error()) < 20 {
+	if _, err := Placements("/nonexistent/none.mlmodelc", CPUAndNeuralEngine); err == nil || len(err.Error()) < 20 || strings.Contains(err.Error(), "ML Program") {
+		// (a plan that never loaded must report why, not be read as a model with no structure)
 		t.Errorf("placements of a missing model: %v", err)
 	}
 	if p := placement("n", "op", 0); p.Preferred != "unknown" || p.Supported != nil {
