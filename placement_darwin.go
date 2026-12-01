@@ -8,7 +8,9 @@ import (
 )
 
 // planTimeout bounds the wait for MLComputePlan's completion handler.
-const planTimeout = 2 * time.Minute
+//
+// It is a variable so that a test can make the wait expire.
+var planTimeout = 2 * time.Minute
 
 // Seams, replaced by a test: a real macOS has the frameworks, and one before
 // 14.4 has no MLComputePlan.
@@ -61,6 +63,15 @@ func placements(path string, units Units) ([]Placement, error) {
 	select {
 	case r = <-ch:
 	case <-time.After(planTimeout):
+		// The handler may still run, so the block must outlive it. Whoever the
+		// answer comes to later releases the block and the plan it carries.
+		go func() {
+			late := <-ch
+			if late.plan != 0 {
+				late.plan.Send(objc.Sel("release"))
+			}
+			blk.Release()
+		}()
 		return nil, fmt.Errorf("coreml: no compute plan after %v", planTimeout)
 	}
 	blk.Release()
@@ -71,6 +82,12 @@ func placements(path string, units Units) ([]Placement, error) {
 
 	st := r.plan.Send(objc.Sel("modelStructure"))
 	var out []Placement
+	// A structure this function does not walk is an error, never an empty list:
+	// a caller checking that every layer is on the Neural Engine must not be
+	// told "yes" about layers nobody looked at.
+	if st.Send(objc.Sel("pipeline")) != 0 {
+		return nil, fmt.Errorf("coreml: placements of a pipeline model are not read (its sub-models are not walked)")
+	}
 	if nn := st.Send(objc.Sel("neuralNetwork")); nn != 0 {
 		layers := nn.Send(objc.Sel("layers"))
 		for i, n := 0, int(layers.Send(objc.Sel("count"))); i < n; i++ {
@@ -80,19 +97,48 @@ func placements(path string, units Units) ([]Placement, error) {
 				objc.Stringify(l.Send(objc.Sel("type"))), u))
 		}
 	}
-	if prog := st.Send(objc.Sel("program")); prog != 0 {
+	prog := st.Send(objc.Sel("program"))
+	if prog != 0 {
 		fns := prog.Send(objc.Sel("functions")).Send(objc.Sel("allValues"))
 		for i, n := 0, int(fns.Send(objc.Sel("count"))); i < n; i++ {
-			ops := fns.Send(objc.Sel("objectAtIndex:"), uintptr(i)).
-				Send(objc.Sel("block")).Send(objc.Sel("operations"))
-			for j, m := 0, int(ops.Send(objc.Sel("count"))); j < m; j++ {
-				op := ops.Send(objc.Sel("objectAtIndex:"), uintptr(j))
-				u := r.plan.Send(objc.Sel("computeDeviceUsageForMLProgramOperation:"), op)
-				name := ""
-				if outs := op.Send(objc.Sel("outputs")); int(outs.Send(objc.Sel("count"))) > 0 {
-					name = objc.Stringify(outs.Send(objc.Sel("objectAtIndex:"), uintptr(0)).Send(objc.Sel("name")))
-				}
-				out = append(out, placement(name, objc.Stringify(op.Send(objc.Sel("operatorName"))), u))
+			blk := fns.Send(objc.Sel("objectAtIndex:"), uintptr(i)).Send(objc.Sel("block"))
+			var err error
+			if out, err = programOps(r.plan, blk, out, 0); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if prog == 0 && st.Send(objc.Sel("neuralNetwork")) == 0 {
+		return nil, fmt.Errorf("coreml: this model has no neural network and no ML Program to read placements from")
+	}
+	return out, nil
+}
+
+// maxBlockDepth bounds the nesting of blocks (cond, while_loop) that
+// programOps follows: a structure is read from a model, so it is untrusted.
+const maxBlockDepth = 64
+
+// programOps appends the placement of every operation of a block, and of the
+// blocks nested in an operation (the branches of a cond, the body of a
+// while_loop), in program order.
+func programOps(plan, blk objc.ID, out []Placement, depth int) ([]Placement, error) {
+	ops := blk.Send(objc.Sel("operations"))
+	for j, m := 0, int(ops.Send(objc.Sel("count"))); j < m; j++ {
+		op := ops.Send(objc.Sel("objectAtIndex:"), uintptr(j))
+		u := plan.Send(objc.Sel("computeDeviceUsageForMLProgramOperation:"), op)
+		name := ""
+		if outs := op.Send(objc.Sel("outputs")); int(outs.Send(objc.Sel("count"))) > 0 {
+			name = objc.Stringify(outs.Send(objc.Sel("objectAtIndex:"), uintptr(0)).Send(objc.Sel("name")))
+		}
+		out = append(out, placement(name, objc.Stringify(op.Send(objc.Sel("operatorName"))), u))
+		nested := op.Send(objc.Sel("blocks"))
+		if c := int(nested.Send(objc.Sel("count"))); c > 0 && depth >= maxBlockDepth {
+			return out, fmt.Errorf("coreml: blocks nested more than %d deep are not read", maxBlockDepth)
+		}
+		for k, c := 0, int(nested.Send(objc.Sel("count"))); k < c; k++ {
+			var err error
+			if out, err = programOps(plan, nested.Send(objc.Sel("objectAtIndex:"), uintptr(k)), out, depth+1); err != nil {
+				return out, err
 			}
 		}
 	}

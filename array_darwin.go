@@ -36,7 +36,15 @@ var (
 	encodeInto = encodeArray
 	decodeFrom = decodeArray
 	arrayDType = dtypeOf
+	allocArray = newMultiArray
 )
+
+// newMultiArray asks Core ML for an array of a shape; on a refusal it is nil
+// and *e holds the NSError.
+func newMultiArray(shape []int, dt DType, e *objc.ID) objc.ID {
+	return objc.ClassID("MLMultiArray").Send(objc.Sel("alloc")).
+		Send(objc.Sel("initWithShape:dataType:error:"), nsInts(shape), uintptr(dt.ml()), unsafe.Pointer(e))
+}
 
 // ints reads an NSArray of NSNumber (a nil array has a count of 0).
 func ints(a objc.ID) []int {
@@ -68,10 +76,11 @@ func arrayFeature(a *arrayIn) (objc.ID, error) {
 		return 0, err
 	}
 	var e objc.ID
-	// A refused array is nil, and every message to nil answers nil: Predict
-	// then reports an input that could not be made.
-	arr := objc.ClassID("MLMultiArray").Send(objc.Sel("alloc")).
-		Send(objc.Sel("initWithShape:dataType:error:"), nsInts(a.shape), uintptr(a.dt.ml()), unsafe.Pointer(&e))
+	arr := allocArray(a.shape, a.dt, &e)
+	if arr == 0 {
+		// featureValueWithMultiArray: takes a nonnull array: never send it nil.
+		return 0, fmt.Errorf("coreml: %s", nserr(e, "Core ML refused to allocate the array"))
+	}
 	defer arr.Send(objc.Sel("release"))
 	var ferr error
 	blk := objc.NewBlock(func(b objc.Block, p unsafe.Pointer, size int, strides objc.ID) {
@@ -86,10 +95,15 @@ func arrayFeature(a *arrayIn) (objc.ID, error) {
 }
 
 // Array reads one named output as a multi-array of float32.
-func (r *Result) Array(name string) (Array, error) {
+func (r *Result) Array(name string) (a Array, err error) {
 	if r == nil || r.id == 0 {
 		return Array{}, fmt.Errorf("coreml: reading from a closed result")
 	}
+	objc.AutoreleasePool(func() { a, err = r.array(name) })
+	return a, err
+}
+
+func (r *Result) array(name string) (Array, error) {
 	v := objc.ID(r.id).Send(objc.Sel("featureValueForName:"), objc.NSString(name))
 	if v == 0 {
 		return Array{}, fmt.Errorf("coreml: this model returned nothing called %q", name)

@@ -96,6 +96,11 @@ out, err := res.Array("y") // shape, dtype and values, strides honoured
 operation is planned for, so a caller can check that a layer is on the Neural
 Engine rather than assume it. The plan is a prediction, and `Placement.Preferred`
 is the device Core ML would pick, not a measurement of where it ran.
+`Preferred` is `"neural-engine"`, `"gpu"` or `"cpu"`, `"unknown"` when Core ML
+names none, or the Objective-C class name of a device this package does not
+know. It reads neural-network layers and ML Program operations (including those
+nested in `cond` and `while_loop` blocks); a pipeline model is answered with an
+error, never with an empty list, because its sub-models are not walked.
 
 `internal/mlspec` writes a small `.mlmodel` (a batched matrix product) in Go,
 from the field numbers of coremltools' `Model.proto`, `NeuralNetwork.proto`

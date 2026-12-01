@@ -98,6 +98,12 @@ jobs:
           - { goos: linux, goarch: loong64 }
           - { goos: linux, goarch: ppc64le }
           - { goos: linux, goarch: s390x }
+          # The 32-bit ones, where an int cannot hold a product of two array
+          # dimensions: a constant or a product that is fine on 64 bits does
+          # not even compile here.
+          - { goos: linux, goarch: 386 }
+          - { goos: linux, goarch: arm }
+          - { goos: windows, goarch: 386 }
           - { goos: windows, goarch: amd64 }
           - { goos: windows, goarch: arm64 }
           - { goos: darwin, goarch: amd64 }
@@ -119,3 +125,6 @@ jobs:
         with:
           go-version: '1.27.3'
       - run: CGO_ENABLED=0 go test -count=1 ./...
+      # And the same tests on a 32-bit int (an amd64 host runs a 386 binary):
+      # the bounds of an array are arithmetic that must not wrap there.
+      - run: CGO_ENABLED=0 GOARCH=386 go test -count=1 ./...

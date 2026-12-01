@@ -62,7 +62,14 @@ const (
 	// maxBytes bounds one array. A shape is untrusted input -- it is read back
 	// from a model -- and a product of dimensions is the classic way to ask for
 	// an allocation nobody meant.
-	maxBytes = 1 << 31
+	//
+	// It is 1<<31 - 1, so it is an int on every platform, including the 32-bit
+	// ones; every product below is nevertheless taken in int64, because an int
+	// of 32 bits cannot hold (dimension-1)*stride.
+	maxBytes = 1<<31 - 1
+	// hostBytes is the size of one element once decoded: a float32, whatever
+	// the array's own type, so a half array is bounded by what it grows into.
+	hostBytes = 4
 )
 
 // layout checks a shape and a set of strides (in elements) against a buffer of
@@ -80,33 +87,36 @@ func layout(dt DType, shape, strides []int, bufLen int) (int, error) {
 	if len(strides) != len(shape) {
 		return 0, fmt.Errorf("coreml: %d strides for a rank-%d array", len(strides), len(shape))
 	}
-	n := 1
+	// Everything below is int64: on a 32-bit platform an int cannot hold a
+	// product of two dimensions, let alone (dimension-1)*stride.
+	n := int64(1)
 	for _, d := range shape {
 		if d < 1 {
 			return 0, fmt.Errorf("coreml: an array dimension of %d", d)
 		}
-		if n > maxBytes/sz/d { // n*d*sz > maxBytes, without overflowing
-			return 0, fmt.Errorf("coreml: an array of more than %d bytes", maxBytes)
+		// n*d*max(sz, hostBytes) > maxBytes, without overflowing
+		if n > maxBytes/int64(max(sz, hostBytes))/int64(d) {
+			return 0, fmt.Errorf("coreml: an array of more than %d bytes", int64(maxBytes))
 		}
-		n *= d
+		n *= int64(d)
 	}
 	// The largest element offset is sum((dim-1)*stride). Every term is below
 	// 2^31 * 2^31, and the running sum is checked after each one, so nothing
 	// here can overflow an int64.
-	last := 0
+	last := int64(0)
 	for i, s := range strides {
-		if s < 0 || s > maxBytes {
+		if s < 0 || int64(s) > maxBytes {
 			return 0, fmt.Errorf("coreml: a stride of %d", s)
 		}
-		last += (shape[i] - 1) * s
-		if last > bufLen/sz {
+		last += int64(shape[i]-1) * int64(s)
+		if last > int64(bufLen)/int64(sz) {
 			return 0, fmt.Errorf("coreml: strides reach past a %d-byte buffer", bufLen)
 		}
 	}
-	if (last+1)*sz > bufLen {
+	if (last+1)*int64(sz) > int64(bufLen) {
 		return 0, fmt.Errorf("coreml: %d bytes for an array that reaches element %d of %d bytes each", bufLen, last, sz)
 	}
-	return n, nil
+	return int(n), nil
 }
 
 // walk calls f with each element's offset, in row-major order of the logical
@@ -229,8 +239,10 @@ func halfBits(f float32) uint16 {
 	return sign | uint16(h)
 }
 
-// array builds the Value for an array input: the shape is validated here, once,
-// so the binding never sees one it has to distrust.
+// array builds the Value for an array input. The shape is copied; vals is kept
+// by reference, so the caller must not change it between this call and
+// Predict. Nothing is validated here: check does it, in arrayFeature, before
+// the binding touches Core ML.
 func array(dt DType, shape []int, vals []float32) Value {
 	return Value{arr: &arrayIn{dt: dt, shape: append([]int(nil), shape...), vals: vals}}
 }
@@ -246,8 +258,8 @@ func Float32Array(shape []int, vals []float32) Value { return array(Float32, sha
 
 // Float16Array is a multi-array of half floats to feed a model, row-major over
 // shape. Each value is rounded to the nearest half, ties to even; an integer
-// of magnitude up to 2048 survives exactly, and anything past 65504 becomes an
-// infinity.
+// of magnitude up to 2048 survives exactly, and anything of 65520 or more
+// becomes an infinity (what lies between 65504 and 65520 rounds to 65504).
 func Float16Array(shape []int, vals []float32) Value { return array(Float16, shape, vals) }
 
 // check reports whether the array input is well formed.

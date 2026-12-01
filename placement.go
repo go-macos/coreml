@@ -12,9 +12,12 @@ type Placement struct {
 	Name string
 	// Op is the layer type, or the operator name.
 	Op string
-	// Preferred is where Core ML will run it: "neural-engine", "gpu" or "cpu".
+	// Preferred is where Core ML will run it: "neural-engine", "gpu" or "cpu";
+	// "unknown" when Core ML names no preferred device; or, for a device class
+	// this package does not know, that class's Objective-C name, verbatim.
 	Preferred string
-	// Supported is every device that could.
+	// Supported is every device that could, named the same way (so a class this
+	// package does not know appears under its Objective-C name).
 	Supported []string
 }
 

@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -151,28 +152,42 @@ func TestTheLayoutRefusesWhatWouldReadOutsideTheBuffer(t *testing.T) {
 		buf            int
 		want           string
 	}{
-		"other type":        {DTypeOther, []int{1}, ok, 8, "does not handle"},
-		"rank zero":         {Float32, nil, nil, 8, "rank 0"},
-		"rank too big":      {Float32, make([]int, maxRank+1), make([]int, maxRank+1), 8, "rank 17"},
-		"stride count":      {Float32, []int{2, 2}, ok, 16, "1 strides"},
-		"zero dimension":    {Float32, []int{0}, ok, 8, "dimension of 0"},
-		"negative dim":      {Float32, []int{-3}, ok, 8, "dimension of -3"},
-		"too many bytes":    {Float32, []int{1 << 20, 1 << 20}, []int{1, 1}, 8, "more than"},
-		"negative stride":   {Float32, []int{2}, []int{-1}, 16, "stride of -1"},
-		"stride past limit": {Float32, []int{2}, []int{maxBytes + 1}, 16, "stride of"},
-		"reaches past":      {Float32, []int{4}, []int{2}, 16, "reach past"},
-		"ragged buffer":     {Float32, []int{2}, []int{1}, 5, "bytes for an array"},
+		"other type":      {DTypeOther, []int{1}, ok, 8, "does not handle"},
+		"rank zero":       {Float32, nil, nil, 8, "rank 0"},
+		"rank too big":    {Float32, make([]int, maxRank+1), make([]int, maxRank+1), 8, "rank 17"},
+		"stride count":    {Float32, []int{2, 2}, ok, 16, "1 strides"},
+		"zero dimension":  {Float32, []int{0}, ok, 8, "dimension of 0"},
+		"negative dim":    {Float32, []int{-3}, ok, 8, "dimension of -3"},
+		"too many bytes":  {Float32, []int{1 << 20, 1 << 20}, []int{1, 1}, 8, "more than"},
+		"negative stride": {Float32, []int{2}, []int{-1}, 16, "stride of -1"},
+		"reaches past":    {Float32, []int{4}, []int{2}, 16, "reach past"},
+		"ragged buffer":   {Float32, []int{2}, []int{1}, 5, "bytes for an array"},
+		// A half array decodes to float32, so it is bounded by what it grows to:
+		// 2^29 halves are 1 GiB as read, 2 GiB as decoded.
+		"decoded copy too big": {Float16, []int{1 << 29}, []int{1}, 1 << 30, "more than"},
 	} {
 		if _, err := layout(c.dt, c.shape, c.strides, c.buf); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v", name, err)
+		}
+		if c.buf > 1<<20 { // a gibibyte of test buffer would prove nothing more
+			continue
 		}
 		if _, err := decodeArray(make([]byte, c.buf), c.dt, c.shape, c.strides); err == nil {
 			t.Errorf("%s: decode accepted it", name)
 		}
 	}
-	// a stride whose product with a huge dimension would overflow a small int
-	if _, err := layout(Float16, []int{1 << 30, 2}, []int{maxBytes, maxBytes}, 1<<20); err == nil {
-		t.Error("an overflowing offset was accepted")
+	// a stride whose product with a huge dimension would overflow a small int:
+	// on a 32-bit platform this product wraps in an int, and the wrapped value
+	// is small enough to pass. It is taken in int64, so it is refused on both.
+	if _, err := layout(Float16, []int{1 << 20, 4}, []int{maxBytes, maxBytes}, 1<<20); err == nil || !strings.Contains(err.Error(), "reach past") {
+		t.Errorf("an overflowing offset was accepted: %v", err)
+	}
+	// The same, past what an int can say: on 64-bit only, a stride beyond the cap.
+	if strconv.IntSize == 64 {
+		over := int64(maxBytes) + 1
+		if _, err := layout(Float32, []int{2}, []int{int(over)}, 16); err == nil || !strings.Contains(err.Error(), "stride of") {
+			t.Errorf("a stride past the cap: %v", err)
+		}
 	}
 }
 

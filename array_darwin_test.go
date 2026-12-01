@@ -2,9 +2,13 @@ package coreml
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/go-macos/coreml/internal/mlspec"
 	"github.com/go-macos/objc"
 )
 
@@ -127,4 +131,72 @@ func TestArrayAndPlacementsRefuseWhatTheyCannotRead(t *testing.T) {
 	if p := placement("n", "op", 0); p.Preferred != "unknown" || p.Supported != nil {
 		t.Errorf("no usage: %+v", p)
 	}
+
+	// Core ML refusing to allocate an array: its own reason reaches the caller
+	// (a real refusal, from asking for a shape with a zero dimension), and
+	// nil is never handed to featureValueWithMultiArray:.
+	allocArray = func(_ []int, dt DType, e *objc.ID) objc.ID { return newMultiArray([]int{0}, dt, e) }
+	if r, err := pm.m.Predict(good); err == nil || strings.Contains(err.Error(), "could not be made") {
+		if r != nil {
+			r.Close()
+		}
+		t.Errorf("a refused allocation: %v", err)
+	}
+	allocArray = newMultiArray
+	allocArray = func(_ []int, _ DType, _ *objc.ID) objc.ID { return 0 }
+	if _, err := arrayFeature(good["a"].arr); err == nil || !strings.Contains(err.Error(), "refused to allocate") {
+		t.Errorf("a refusal without an NSError: %v", err)
+	}
+	allocArray = newMultiArray
+}
+
+func TestPlacementsRefuseAPipelineRatherThanAnswerEmpty(t *testing.T) {
+	spec, err := mlspec.PipelinedBatchedMatMul(mlspec.Float16, mlspec.Float32, 1, probeM, 4, probeN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	src := filepath.Join(dir, "p.mlmodel")
+	if err := os.WriteFile(src, spec, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(dir, "p.mlmodelc")
+	if err := Compile(src, dst); err != nil {
+		t.Skipf("this Core ML does not compile a pipeline model: %v", err)
+	}
+	pl, err := Placements(dst, CPUAndNeuralEngine)
+	if err == nil || !strings.Contains(err.Error(), "pipeline") {
+		t.Errorf("a pipeline model: %v %v", pl, err)
+	}
+}
+
+func TestAPlacementsTimeoutReleasesWhatArrivesLate(t *testing.T) {
+	spec, err := mlspec.BatchedMatMul(mlspec.Float16, mlspec.Float32, 1, probeM, 4, probeN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	src := filepath.Join(dir, "m.mlmodel")
+	if err := os.WriteFile(src, spec, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(dir, "m.mlmodelc")
+	if err := Compile(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	defer func(d time.Duration) { planTimeout = d }(planTimeout)
+	planTimeout = time.Nanosecond
+	// The plan usually loses the race against a nanosecond; it is allowed to
+	// win a few times. Each timeout leaves a goroutine that must finish by
+	// releasing the block and the plan.
+	timedOut := 0
+	for range 50 {
+		if _, err := Placements(dst, CPUAndNeuralEngine); err != nil && strings.Contains(err.Error(), "no compute plan after") {
+			timedOut++
+		}
+	}
+	if timedOut == 0 {
+		t.Fatal("no attempt timed out")
+	}
+	time.Sleep(2 * time.Second) // let the late answers arrive and be released
 }

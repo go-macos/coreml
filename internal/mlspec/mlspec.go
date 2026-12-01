@@ -15,6 +15,8 @@ const (
 	modelSpecVersion   = 1
 	modelDescription   = 2
 	modelNeuralNet     = 500 // oneof Type: NeuralNetwork neuralNetwork = 500
+	modelPipeline      = 202 // oneof Type: Pipeline pipeline = 202
+	pipelineModels     = 1   // Pipeline.proto: repeated Model models = 1
 	specVersionFloat16 = 7   // "7 : iOS 16, macOS 13 ... FLOAT16 array data type"
 
 	// Model.proto, message ModelDescription and FeatureDescription.
@@ -53,14 +55,45 @@ const (
 // with a of shape [batch, m, k], b of shape [batch, k, n] and out of shape
 // [batch, m, n]. inType and outType are Float16 or Float32 (ArrayDataType).
 func BatchedMatMul(inType, outType, batch, m, k, n int) ([]byte, error) {
+	desc, nn, err := matmulParts(inType, outType, batch, m, k, n)
+	if err != nil {
+		return nil, err
+	}
+	return model(desc, modelNeuralNet, nn), nil
+}
+
+// model is a Model message: the spec version, the description and one member
+// of the oneof Type.
+func model(desc []byte, typ int, body []byte) []byte {
+	var m []byte
+	m = appendTag(m, modelSpecVersion, 0)
+	m = appendVarint(m, specVersionFloat16)
+	m = appendBytes(m, modelDescription, desc)
+	return appendBytes(m, typ, body)
+}
+
+// PipelinedBatchedMatMul is the same product wrapped as a one-stage pipeline
+// (Model.proto: Pipeline pipeline = 202; Pipeline.models = 1), a model whose
+// layers are not at the top of its structure.
+func PipelinedBatchedMatMul(inType, outType, batch, m, k, n int) ([]byte, error) {
+	desc, nn, err := matmulParts(inType, outType, batch, m, k, n)
+	if err != nil {
+		return nil, err
+	}
+	pipe := appendBytes(nil, pipelineModels, model(desc, modelNeuralNet, nn))
+	return model(desc, modelPipeline, pipe), nil
+}
+
+// matmulParts is the ModelDescription and the NeuralNetwork of the product.
+func matmulParts(inType, outType, batch, m, k, n int) (desc, nn []byte, err error) {
 	for _, t := range []int{inType, outType} {
 		if t != Float16 && t != Float32 {
-			return nil, fmt.Errorf("mlspec: array data type %d", t)
+			return nil, nil, fmt.Errorf("mlspec: array data type %d", t)
 		}
 	}
 	for _, d := range []int{batch, m, k, n} {
 		if d < 1 {
-			return nil, fmt.Errorf("mlspec: dimension %d", d)
+			return nil, nil, fmt.Errorf("mlspec: dimension %d", d)
 		}
 	}
 	arr := func(t int, shape ...int) []byte {
@@ -80,7 +113,6 @@ func BatchedMatMul(inType, outType, batch, m, k, n int) ([]byte, error) {
 		f = appendBytes(f, featType, ft)
 		return f
 	}
-	var desc []byte
 	desc = appendBytes(desc, descInput, feat("a", arr(inType, batch, m, k)))
 	desc = appendBytes(desc, descInput, feat("b", arr(inType, batch, k, n)))
 	desc = appendBytes(desc, descOutput, feat("c", arr(outType, batch, m, n)))
@@ -93,17 +125,10 @@ func BatchedMatMul(inType, outType, batch, m, k, n int) ([]byte, error) {
 	// BatchedMatMulLayerParams with both transposes false: an empty message.
 	layer = appendBytes(layer, layerMatmul, nil)
 
-	var nn []byte
 	nn = appendBytes(nn, nnLayers, layer)
 	nn = appendTag(nn, nnArrayMapping, 0)
 	nn = appendVarint(nn, exactMapping)
-
-	var model []byte
-	model = appendTag(model, modelSpecVersion, 0)
-	model = appendVarint(model, specVersionFloat16)
-	model = appendBytes(model, modelDescription, desc)
-	model = appendBytes(model, modelNeuralNet, nn)
-	return model, nil
+	return desc, nn, nil
 }
 
 // msg wraps a message body as field num.

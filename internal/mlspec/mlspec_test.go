@@ -158,6 +158,31 @@ func TestBatchedMatMulRefusesWhatItCannotWrite(t *testing.T) {
 	}
 }
 
+func TestThePipelineWrapsTheSameModelAsItsOnlyStage(t *testing.T) {
+	inner, err := BatchedMatMul(Float16, Float32, 1, 2, 3, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := PipelinedBatchedMatMul(Float16, Float32, 1, 2, 3, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := parse(t, b)
+	if len(all(model, 500)) != 0 {
+		t.Error("a pipeline model has no neural network of its own")
+	}
+	stages := all(parse(t, only(t, model, 202).body), 1) // Pipeline.models
+	if len(stages) != 1 || !slices.Equal(stages[0].body, inner) {
+		t.Errorf("the stage is not the matmul model: %d stages", len(stages))
+	}
+	if !slices.Equal(only(t, model, 2).body, only(t, parse(t, inner), 2).body) {
+		t.Error("the description differs from the stage's")
+	}
+	if b, err := PipelinedBatchedMatMul(Float16, Float32, 0, 2, 3, 4); err == nil || b != nil {
+		t.Errorf("a bad dimension: %v %v", b, err)
+	}
+}
+
 func TestVarintsAreLittleEndianBase128(t *testing.T) {
 	for v, want := range map[uint64][]byte{
 		0: {0}, 1: {1}, 127: {0x7f}, 128: {0x80, 1}, 300: {0xac, 2}, 8192: {0x80, 0x40},
