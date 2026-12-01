@@ -72,7 +72,7 @@ jobs:
       - name: 100% coverage gate on the portable layer
         shell: bash
         run: |
-          go tool cover -func=cover.out | grep -E '/plane.go:|/coreml.go:' > portable.txt
+          go tool cover -func=cover.out | grep -E '/plane.go:|/coreml.go:|/array.go:|/placement.go:' > portable.txt
           cat portable.txt
           if grep -v '100.0%' portable.txt; then
             echo "::error::the portable layer is below 100% (lines above)"; exit 1
