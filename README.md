@@ -80,9 +80,49 @@ portable one cross-compiles without build tags of its own.
 
 ## What this is not
 
-Images in, images out. Multi-array inputs and outputs, batches, and stateful
-models are not here — they are worth adding when something needs them, and not
-before.
+Batches and stateful models are not here — they are worth adding when
+something needs them, and not before. Multi-array inputs and outputs are
+(next section), for float16 and float32 only.
+
+## Multi-arrays, and where an operation really runs
+
+```go
+in := coreml.Float16Array([]int{1, 8, 64}, a) // values are float32, stored as binary16
+res, err := m.Predict(map[string]coreml.Value{"x": in})
+out, err := res.Array("y") // shape, dtype and values, strides honoured
+```
+
+`Placements(path, units)` asks Core ML's `MLComputePlan` which device each
+operation is planned for, so a caller can check that a layer is on the Neural
+Engine rather than assume it. The plan is a prediction, and `Placement.Preferred`
+is the device Core ML would pick, not a measurement of where it ran.
+`Preferred` is `"neural-engine"`, `"gpu"` or `"cpu"`, `"unknown"` when Core ML
+names none, or the Objective-C class name of a device this package does not
+know. It reads neural-network layers and ML Program operations (including those
+nested in `cond` and `while_loop` blocks); a pipeline model is answered with an
+error, never with an empty list, because its sub-models are not walked.
+
+`internal/mlspec` writes a small `.mlmodel` (a batched matrix product) in Go,
+from the field numbers of coremltools' `Model.proto`, `NeuralNetwork.proto`
+(`BatchedMatMulLayerParams`) and `FeatureTypes.proto` (`ArrayFeatureType`). It
+exists for the tests: it lets the Neural Engine be probed without Python.
+
+### Measured: is a small-integer product exact on the Neural Engine?
+
+Apple M4 Max, `CPUAndNeuralEngine`, batched matmul, inputs and outputs float16
+or float32, K up to 8192:
+
+- float16 inputs are planned for the Neural Engine at every K, with a float16 or
+  a float32 output. float32 inputs are often planned for the CPU, and float32
+  outputs with float32 inputs always: those cases say nothing about the
+  Neural Engine.
+- Exact for every integer result up to 2048 (11 bits). Past that, results are
+  rounded to float16 even when the output is declared float32 (K=2049 of ones
+  gives 2050).
+- A result, or a running partial sum, of 2^15 or more becomes +Inf, not 65504,
+  even when the final sum cancels to 0. The float32 bound of 2^24 does not apply.
+- So the asserted region is: float16 inputs of magnitude R, K·R² <= 2048, any
+  signs. `TestProbeExactRegion` holds it; the other probes record what they see.
 
 ## Testing against a real model
 

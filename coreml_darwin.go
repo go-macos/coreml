@@ -148,6 +148,10 @@ func features(dict objc.ID) []Feature {
 			}
 		case 5: // MLFeatureTypeMultiArray
 			f.Kind = KindMultiArray
+			if c := d.Send(objc.Sel("multiArrayConstraint")); c != 0 {
+				f.DType = dtypeOf(objc.Send[int](c, objc.Sel("dataType")))
+				f.Shape = ints(c.Send(objc.Sel("shape")))
+			}
 		}
 		out = append(out, f)
 	}
@@ -187,13 +191,21 @@ func (m *Model) Predict(in map[string]Value) (*Result, error) {
 			}
 		}()
 		for name, v := range in {
-			pb, e := pixelBuffer(v)
-			if e != nil {
-				err = e
-				return
+			var fv objc.ID
+			if v.arr != nil {
+				fv, err = arrayFeature(v.arr)
+				if err != nil {
+					return
+				}
+			} else {
+				pb, e := pixelBuffer(v)
+				if e != nil {
+					err = e
+					return
+				}
+				buffers = append(buffers, pb)
+				fv = objc.ClassID("MLFeatureValue").Send(objc.Sel("featureValueWithPixelBuffer:"), pb)
 			}
-			buffers = append(buffers, pb)
-			fv := objc.ClassID("MLFeatureValue").Send(objc.Sel("featureValueWithPixelBuffer:"), pb)
 			if fv == 0 {
 				err = fmt.Errorf("coreml: %q could not be made into an input", name)
 				return

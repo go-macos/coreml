@@ -74,9 +74,9 @@ const (
 	// because a model whose input is KindOther cannot be fed from here and the
 	// caller should be told so rather than left guessing.
 	KindOther Kind = iota
-	// KindImage is a picture, and the only input this package can supply.
+	// KindImage is a picture.
 	KindImage
-	// KindMultiArray is a tensor.
+	// KindMultiArray is a tensor, of half or single floats.
 	KindMultiArray
 )
 
@@ -93,11 +93,15 @@ func (k Kind) String() string {
 
 // Feature describes one input or output of a model. Width and Height are set
 // only for an image, and are what the model demands: a picture of any other
-// size is refused, so this is the size to scale to.
+// size is refused, so this is the size to scale to. DType and Shape are set
+// only for a multi-array; Shape is the default shape, and is empty for a
+// model that accepts any.
 type Feature struct {
 	Name          string
 	Kind          Kind
 	Width, Height int
+	DType         DType
+	Shape         []int
 }
 
 // Model is a compiled model, open and ready to predict.
@@ -123,10 +127,11 @@ func (m *Model) Outputs() []Feature {
 	return m.outputs
 }
 
-// Value is one input. Build one with Image.
+// Value is one input. Build one with Image, Float32Array or Float16Array.
 type Value struct {
 	pix           []byte
 	width, height int
+	arr           *arrayIn
 }
 
 // Image is a picture to feed a model: four bytes per pixel, blue green red
